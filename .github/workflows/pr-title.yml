@@ -2,13 +2,13 @@
 # template: pr-title
 # params:
 #   runner: ubuntu-24.04
-#   action_version: v3
+#   action_version: v6
 # @end-orcastrate
 
 name: PR Title
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 concurrency:
@@ -18,11 +18,11 @@ concurrency:
 jobs:
   lint:
     name: Conventional Commit Check
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      statuses: write
+      pull-requests: read
     steps:
-      - uses: aslafy-z/conventional-pr-title-action@v3
+      - uses: amannn/action-semantic-pull-request@v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

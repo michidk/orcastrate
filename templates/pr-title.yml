@@ -1,7 +1,7 @@
 name: PR Title
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 concurrency:
@@ -14,8 +14,8 @@ jobs:
     runs-on: {{ runner | default(value="ubuntu-24.04") }}
     timeout-minutes: 5
     permissions:
-      statuses: write
+      pull-requests: read
     steps:
-      - uses: aslafy-z/conventional-pr-title-action@{{ action_version | default(value="v3") }}
+      - uses: amannn/action-semantic-pull-request@{{ action_version | default(value="v6") }}
         env:
           GITHUB_TOKEN: ${{ "{{ secrets.GITHUB_TOKEN }}" }}

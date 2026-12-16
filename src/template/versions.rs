@@ -154,6 +154,170 @@ pub fn preserve_action_versions(current: &str, rendered: &str) -> Result<String>
     Ok(preserved)
 }
 
+const PRESERVE_MARKER: &str = "# orcastrate:preserve";
+const RENOVATE_MARKER: &str = "# renovate:";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Explicit,
+    Renovate,
+}
+
+struct ValueLine<'a> {
+    line: usize,
+    job: Option<&'a str>,
+    key: &'a str,
+    occurrence: usize,
+    prefix_end: usize,
+    rest: &'a str,
+    mark: Option<Mark>,
+}
+
+// shortcut: line scan of block-style YAML keyed by job, key and occurrence; use a span-aware parser if layouts vary more.
+fn value_lines(content: &str) -> Vec<ValueLine<'_>> {
+    let mut out = Vec::new();
+    let mut occurrences = HashMap::new();
+    let (mut in_jobs, mut job_indent, mut job) = (false, None, None);
+    let (mut block_owner, mut pending) = (None, None);
+    for (line, text) in content.lines().enumerate() {
+        let trimmed = text.trim_start();
+        let indent = text.len() - trimmed.len();
+        if let Some(owner) = block_owner {
+            if trimmed.is_empty() || indent > owner {
+                continue;
+            }
+            block_owner = None;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            pending = if trimmed.starts_with(PRESERVE_MARKER) {
+                Some(Mark::Explicit)
+            } else if trimmed.starts_with(RENOVATE_MARKER) {
+                Some(Mark::Renovate)
+            } else {
+                None
+            };
+            continue;
+        }
+        let mark = pending.take();
+        if indent == 0 {
+            in_jobs = trimmed.starts_with("jobs:");
+            (job_indent, job) = (None, None);
+        } else if in_jobs && *job_indent.get_or_insert(indent) == indent {
+            job = trimmed.split(':').next();
+        }
+        let entry = trimmed.strip_prefix('-').map_or(trimmed, str::trim_start);
+        let Some((key, rest)) = entry.split_once(':') else {
+            continue;
+        };
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || !(rest.is_empty() || rest.starts_with([' ', '\t']))
+        {
+            continue;
+        }
+        if rest.trim_start().starts_with(['|', '>']) {
+            block_owner = Some(indent);
+        }
+        let mark = if rest.trim_end().ends_with(PRESERVE_MARKER) {
+            Some(Mark::Explicit)
+        } else {
+            mark
+        };
+        let occurrence = occurrences.entry((job, key)).or_insert(0);
+        out.push(ValueLine {
+            line,
+            job,
+            key,
+            occurrence: *occurrence,
+            prefix_end: text.len() - rest.len(),
+            rest,
+            mark,
+        });
+        *occurrence += 1;
+    }
+    out
+}
+
+fn scalar(rest: &str) -> Option<String> {
+    match serde_norway::from_str::<Value>(&format!("v:{rest}")).ok()?["v"].clone() {
+        Value::String(s) => Some(s),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn without_versions(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+            continue;
+        }
+        while chars.next_if(|n| n.is_ascii_digit() || *n == '.').is_some() {}
+        out.push('0');
+    }
+    out
+}
+
+/// Keeps the repository's value for lines marked with `# orcastrate:preserve`
+/// (always) or preceded by a `# renovate:` annotation (when `renovate` is set,
+/// and only when the values differ just in version numbers).
+pub fn preserve_marked_values(current: &str, rendered: &str, renovate: bool) -> Result<String> {
+    let current_lines = value_lines(current);
+    let rendered_lines = value_lines(rendered);
+    let count = |lines: &[ValueLine], t: &ValueLine| {
+        lines
+            .iter()
+            .filter(|l| l.job == t.job && l.key == t.key)
+            .count()
+    };
+    let mut lines: Vec<String> = rendered.split_inclusive('\n').map(str::to_string).collect();
+    let mut changed = false;
+    for target in &rendered_lines {
+        let explicit = match target.mark {
+            Some(Mark::Explicit) => true,
+            Some(Mark::Renovate) if renovate => false,
+            _ => continue,
+        };
+        if count(&current_lines, target) != count(&rendered_lines, target) {
+            continue;
+        }
+        let Some(source) = current_lines.iter().find(|l| {
+            l.job == target.job && l.key == target.key && l.occurrence == target.occurrence
+        }) else {
+            continue;
+        };
+        let is_block = |rest: &str| rest.trim_start().starts_with(['|', '>']);
+        if source.rest == target.rest || is_block(source.rest) || is_block(target.rest) {
+            continue;
+        }
+        if !explicit {
+            let (Some(old), Some(new)) = (scalar(source.rest), scalar(target.rest)) else {
+                continue;
+            };
+            if without_versions(&old) != without_versions(&new) {
+                continue;
+            }
+        }
+        let line = &lines[target.line];
+        let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+        lines[target.line] = format!("{}{}{ending}", &line[..target.prefix_end], source.rest);
+        changed = true;
+    }
+    if !changed {
+        return Ok(rendered.to_string());
+    }
+    let preserved = lines.concat();
+    serde_norway::from_str::<Value>(&preserved)?;
+    Ok(preserved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +405,45 @@ mod tests {
         let ambiguous = workflow("      - run: |\n          uses: actions/checkout@v4\n      - {uses: actions/checkout@v4}\n");
         let current = workflow("      - uses: actions/checkout@v7\n");
         assert!(preserve_action_versions(&current, &ambiguous).is_err());
+    }
+
+    #[test]
+    fn renovate_annotations_keep_version_bumps_but_not_other_changes() {
+        let current = "jobs:\n  test:\n    runs-on: ubuntu-26.04\n    steps:\n      - uses: oven-sh/setup-bun@v2\n        with:\n          bun-version: \"1.4.5\" # bumped\n";
+        let rendered = "jobs:\n  test:\n    # renovate: datasource=github-runners depName=ubuntu\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: oven-sh/setup-bun@v2\n        with:\n          # renovate: datasource=npm depName=bun\n          bun-version: 1.4.4\n";
+        let expected = "jobs:\n  test:\n    # renovate: datasource=github-runners depName=ubuntu\n    runs-on: ubuntu-26.04\n    steps:\n      - uses: oven-sh/setup-bun@v2\n        with:\n          # renovate: datasource=npm depName=bun\n          bun-version: \"1.4.5\" # bumped\n";
+        assert_eq!(
+            preserve_marked_values(current, rendered, true).unwrap(),
+            expected
+        );
+        assert_eq!(
+            preserve_marked_values(current, rendered, false).unwrap(),
+            rendered
+        );
+        let custom = rendered.replace("ubuntu-24.04", "self-hosted");
+        assert!(preserve_marked_values(current, &custom, true)
+            .unwrap()
+            .contains("runs-on: self-hosted"));
+    }
+
+    #[test]
+    fn explicit_marker_keeps_any_value_matched_per_job() {
+        let current = "jobs:\n  a:\n    timeout-minutes: 30\n  b:\n    timeout-minutes: 5\n    steps:\n      - run: |\n          timeout-minutes: 99\n";
+        let rendered = "jobs:\n  b:\n    timeout-minutes: 10 # orcastrate:preserve\n    steps:\n      - run: |\n          timeout-minutes: 1\n  a:\n    # orcastrate:preserve\n    timeout-minutes: 10\n";
+        let expected = "jobs:\n  b:\n    timeout-minutes: 5\n    steps:\n      - run: |\n          timeout-minutes: 1\n  a:\n    # orcastrate:preserve\n    timeout-minutes: 30\n";
+        assert_eq!(
+            preserve_marked_values(current, rendered, false).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn unmarked_or_unmatched_values_follow_the_template() {
+        let current = "jobs:\n  test:\n    runs-on: ubuntu-26.04\n    timeout-minutes: 30\n";
+        let rendered = "jobs:\n  test:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n  other:\n    # orcastrate:preserve\n    runs-on: ubuntu-24.04\n";
+        assert_eq!(
+            preserve_marked_values(current, rendered, true).unwrap(),
+            rendered
+        );
     }
 }

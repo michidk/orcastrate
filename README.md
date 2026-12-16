@@ -176,7 +176,7 @@ templates_dir = "templates"        # where templates live
 branch_prefix = "orcastrate/sync"  # PR branch prefix
 pr_label = "orcastrate"            # label added to PRs
 dry_run = false                    # global dry-run toggle
-ignore_action_versions = true      # leave action refs to Renovate (default)
+ignore_action_versions = true      # leave action refs and Renovate-annotated values to Renovate (default)
 resync = "all"                     # refresh open sync PRs: never, conflicting, or all
 extra_files = ["cliff.toml"]       # also manage these files when they exist (default: none)
 
@@ -244,7 +244,33 @@ step ID when available, otherwise in order. Preservation requires single-line,
 block-style `uses:` fields. If a workflow's layout cannot be matched safely,
 Orcastrate reports an error and
 skips it rather than risking a version rollback. Container images and versions
-in `with:`, `env:`, or `run:` remain managed by the template.
+in `with:`, `env:`, or `run:` remain managed by the template unless marked as
+described below.
+
+### Preserving other values
+
+Templates can mark single-line values whose repository copy should win:
+
+```yaml
+jobs:
+  test:
+    # renovate: datasource=github-runners depName=ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # orcastrate:preserve
+```
+
+- A `# renovate:` comment on the line before a value keeps the repository's
+  value when the two differ only in version numbers, so Renovate bumps such as
+  `ubuntu-24.04` to `ubuntu-26.04` or `1.4.4` to `1.4.5` do not create drift,
+  while a parameter change such as a custom runner still applies. The same
+  comment lets a Renovate regex manager update the template itself. It follows
+  `ignore_action_versions`.
+- `# orcastrate:preserve`, either on the line before or at the end of the line,
+  always keeps the repository's value.
+
+Values match by job, key, and position among lines with the same key in that
+job. When the template adds or removes such a line in that job, or the value is
+a block scalar, the template value applies.
 
 ## Authentication
 

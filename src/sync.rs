@@ -357,9 +357,16 @@ async fn sync_repo(
                 None => rendered,
             };
 
-            let full_rendered = if config.orchestrator.ignore_action_versions && is_yaml(path) {
-                match crate::template::versions::preserve_action_versions(&content, &full_rendered)
-                {
+            let full_rendered = if is_yaml(path) {
+                use crate::template::versions::{preserve_action_versions, preserve_marked_values};
+                let versions = config.orchestrator.ignore_action_versions;
+                let preserved = if versions {
+                    preserve_action_versions(&content, &full_rendered)
+                } else {
+                    Ok(full_rendered)
+                }
+                .and_then(|rendered| preserve_marked_values(&content, &rendered, versions));
+                match preserved {
                     Ok(rendered) => rendered,
                     Err(e) => {
                         gha::warning(&format!("{path}: {e}"));

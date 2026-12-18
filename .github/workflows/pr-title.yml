@@ -18,6 +18,7 @@ concurrency:
 jobs:
   lint:
     name: Conventional Commit Check
+    # renovate: datasource=github-runners depName=ubuntu
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

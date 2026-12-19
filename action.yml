@@ -37,7 +37,7 @@ inputs:
 
 runs:
   using: "docker"
-  image: "docker://ghcr.io/michidk/orcastrate:main@sha256:b0f421cd7ce74874c003a12a5ae4caae02e9a0467889934c6f1cfb41a7091649"
+  image: "docker://ghcr.io/michidk/orcastrate:main@sha256:0e196acc2b30ae980a93c192643076efd9f3477054ff199e504518388229c691"
   entrypoint: "/usr/local/bin/action-entrypoint.sh"
   args:
     - ${{ inputs.config }}
